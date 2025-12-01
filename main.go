@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	// "context"
-	"gorm.io/driver/sqlite"
+	// "gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -18,25 +18,26 @@ type Station struct {
 
 func main() {
 
-	db, err := gorm.Open(sqlite.Open("test.db"), &gorm.Config{})
-	if err != nil {
-		panic("failed to connect database")
-	}
-	fmt.Println("Database connection established.")
+	// db, err := gorm.Open(sqlite.Open("test.db"), &gorm.Config{})
+	// if err != nil {
+	// 	panic("failed to connect database")
+	// }
+	// fmt.Println("Database connection established.")
 
 	// ctx := context.Background()
 
 	// Migrate the schema
-	db.AutoMigrate(&Station{})
+	// db.AutoMigrate(&Station{})
 
 	preparePlaces()
-
-	ch := make(chan StationData, 100)
-
-	go searchPlaces(ch)
-
-	for i := range ch {
-		getStreamLink(i, db)
-	}
+	getPlaceCodes()
+	//
+	// ch := make(chan StationData, 100)
+	//
+	// go searchPlaces(ch)
+	//
+	// for i := range ch {
+	// 	getStreamLink(i, db)
+	// }
 	fmt.Println("All stations processed!")
 }

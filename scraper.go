@@ -1,8 +1,16 @@
 package main
 
+// the scraper seems to not have acquired every station from the radio.garden apis. possible reasons why:
+// 1) searching for a place on the search api only returns 20 hits (stations) max
+// 1a) there are 11180 placesm so if we do search for each surely that give complete coverage?
+// 1B) BUT some capital cities like Paris/Moscow will have more than 20 stations o
+// to get the code below, search for the place name then get the/all hits that have the type: place, then from that object take the map field or url last segment when delimited by /
+// note: some searches of places will return lists from multiple countries eg boston gb and boston usa
+// so check country codes, code field and make sure when we are iterating over places, that the country matches too (subtitle field)
+// https://radio.garden/api/ara/content/page/MQfEnBji/channels?s=1&hl=en this has every station from a place eg moscow - has its own place id
+
 import (
 	"context"
-	// "gorm.io/driver/sqlite"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,9 +24,22 @@ import (
 	"sync"
 )
 
-// the response should have status 302 found. the browser will redirect this but we just want the link
+var debug = true
 
-var debug = false
+func getStreamLinksForPlace(place string, db *gorm.DB) {
+	var streamLinks []string
+
+	c := colly.NewCollector(colly.Async(true))
+	c.SetRedirectHandler(
+		func(req *http.Request, via []*http.Request) error {
+			streamLinks = append(streamLinks, req.URL.String())
+
+			return http.ErrUseLastResponse
+		})
+
+	c.Visit(fmt.Sprintf("https://radio.garden/api/ara/content/listen/%s/channel.mp3", place))
+	c.Wait()
+}
 
 func getStreamLink(stationData StationData, db *gorm.DB) {
 	var redirectURL string
@@ -171,6 +192,7 @@ func searchPlaces(ch chan StationData) {
 }
 
 /* check if we already have a json list of places on disk, otherwise visit the place details endpoint to get the list of places
+* we then want the place ids
  */
 func preparePlaces() {
 	c := colly.NewCollector()
@@ -195,10 +217,100 @@ func preparePlaces() {
 			return
 		}
 		if !hasVisited {
-			c.OnResponse(processPlaces)
+			c.OnResponse(func(res *colly.Response) {
+				err := json.Unmarshal(res.Body, &placesData)
+				if err != nil {
+					fmt.Println("Error unmarshalling JSON:", err)
+				}
+				res.Save("places.json")
+				//TODO: store top level version id and then the key value pairs of the list, cron to compare apiversions and rerun scraper
+			})
 			c.Visit("https://radio.garden/api/ara/content/places-details?s=1&hl=en")
 		}
 	}
+}
+
+type SearchPlaceHits struct {
+	Version    string `json:"version"`
+	ApiVersion int    `json:"apiVersion"`
+	Took       int    `json:"took"`
+	Query      string `json:"query"`
+	Hits       struct {
+		Hits []SearchPlaceHit `json:"hits"`
+	} `json:"hits"`
+}
+
+type SearchPlaceHit struct {
+	Source struct {
+		MapCode string `json:"code"`
+		Page    struct {
+			MapCode       string `json:"map"`
+			Url           string `json:"url"`
+			PageOrChannel string `json:"type"`
+			Count         int    `json:"count"`
+			Title         string `json:"title"`
+			Place         string `json:"subtitle"`
+		} `json:"page"`
+		PlaceOrChannel string `json:"type"`
+	} `json:"_source"`
+	Score float64 `json:"_score"`
+}
+
+func getPlaceCodes() {
+	fmt.Println("Starting getPlaceCodes", len(placesData.Data.List))
+	c := colly.NewCollector()
+	var index *int
+	indexVal := 0
+	index = &indexVal
+
+	var wg sync.WaitGroup
+
+	c.OnResponse(func(res *colly.Response) {
+		fmt.Println("Inside getPlaceCodes response handler", res.Request.URL)
+		// var un SearchPlaceHits
+		var searchPlaceHits SearchPlaceHits
+		err := json.Unmarshal(res.Body, &searchPlaceHits)
+		// err := json.Unmarshal(res.Body, &un)
+		// fmt.Println("Unmarshalled searchPlaceHits:", (searchPlaceHits.hits.Hits))
+		if err != nil {
+			fmt.Println("Error unmarshalling JSON:", err)
+		}
+		fmt.Println("about toProcessing hit for place:", searchPlaceHits.Hits.Hits)
+		for _, place := range searchPlaceHits.Hits.Hits {
+			fmt.Println("Processing hit for place:", place.Source.Page.Title, place.Source.PlaceOrChannel)
+			if place.Source.PlaceOrChannel == "map" {
+				fmt.Println("Found map code for place:", place.Source.Page.Title, place.Source.Page.MapCode)
+				placesData.Data.List[*index].MapCode = place.Source.Page.MapCode
+				break
+			}
+		}
+		wg.Done()
+	})
+
+	for i, place := range placesData.Data.List {
+		url := fmt.Sprintf("https://radio.garden/api/search?s=1&hl=en&q=%s", place.Title)
+		*index = i
+		wg.Add(1)
+		c.Visit(url)
+		if *index >= 2 && debug {
+			return
+		}
+	}
+	wg.Wait()
+	fmt.Println("Completed getPlaceCodes.")
+
+	file, err := os.Create("placesWithMapCodes.json")
+	if err != nil {
+		panic(err)
+	}
+	defer file.Close()
+
+	encoder := json.NewEncoder(file)
+	if err := encoder.Encode(placesData); err != nil {
+		panic(err)
+	}
+	fmt.Println("Processed search hits and updated places.json")
+
 }
 
 type PlacesBody struct {
@@ -209,6 +321,7 @@ type PlacesBody struct {
 		List    []struct {
 			Country string `json:"country"`
 			Title   string `json:"title"`
+			MapCode string `json:"mapCode,omitempty"`
 		}
 	}
 }
@@ -268,14 +381,6 @@ var hitsData SearchBodyChannel
 				}
 			}
 */
-func processPlaces(res *colly.Response) {
-	err := json.Unmarshal(res.Body, &placesData)
-	if err != nil {
-		fmt.Println("Error unmarshalling JSON:", err)
-	}
-	res.Save("places.json")
-	//TODO: store top level version id and then the key value pairs of the list, cron to compare apiversions and rerun scraper
-}
 
 type StationData struct {
 	Place      string `json:"place"`

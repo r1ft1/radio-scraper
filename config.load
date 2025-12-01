@@ -1,0 +1,4 @@
+LOAD DATABASE
+    FROM sqlite:///test.db
+    INTO postgresql://postgres.vozymkqyhrenvktrunii:bKOH1rDDCWoL024z@aws-1-eu-west-3.pooler.supabase.com:5432/postgres
+    ALTER SCHEMA 'public' OWNER TO 'postgres';
